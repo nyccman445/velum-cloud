@@ -16,8 +16,11 @@ jobs:
           sudo apt-get install -y ffmpeg fonts-dejavu
           pip install edge-tts pillow requests requests_oauthlib
       - name: Set up Credentials
+        env:
+          CS_JSON: ${{ secrets.CLIENT_SECRETS_JSON }}
+          TOK_JSON: ${{ secrets.TOKEN_JSON }}
         run: |
-          echo '${{ secrets.CLIENT_SECRETS_BASE64 }}' | base64 -d > client_secrets.json
-          echo '${{ secrets.TOKEN_BASE64 }}' | base64 -d > token.json
+          python -c "import os; open('client_secrets.json', 'w').write(os.environ['CS_JSON'])"
+          python -c "import os; open('token.json', 'w').write(os.environ['TOK_JSON'])"
       - name: Run Render
         run: python render.py
