@@ -2,7 +2,6 @@ name: Velum Cloud Render
 on:
   repository_dispatch:
     types: [render-video]
-
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -18,7 +17,7 @@ jobs:
           pip install edge-tts pillow requests requests_oauthlib
       - name: Set up Credentials
         run: |
-          echo '${{ secrets.CLIENT_SECRETS_JSON }}' > client_secrets.json
-          echo '${{ secrets.TOKEN_JSON }}' > token.json
+          echo '${{ secrets.CLIENT_SECRETS_BASE64 }}' | base64 -d > client_secrets.json
+          echo '${{ secrets.TOKEN_BASE64 }}' | base64 -d > token.json
       - name: Run Render
         run: python render.py
