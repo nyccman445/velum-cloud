@@ -1,4 +1,4 @@
-import os, json, subprocess, uuid, traceback
+import os, json, subprocess, uuid
 from pathlib import Path
 from flask import Flask, render_template, request, jsonify, send_from_directory
 from engine import settings, cloud, tts
@@ -14,50 +14,15 @@ def index(): return render_template("index.html")
 @app.route("/assets/<path:filename>")
 def serve_asset(filename): return send_from_directory(ASSETS_DIR, filename)
 
-# NEW LOGGING ROUTE
-@app.route("/api/log", methods=["POST"])
-def api_log():
-    data = request.json
-    msg = data.get("msg", "")
-    print(f"\n[BROWSER LOG] -> {msg}\n", flush=True)
-    return jsonify({"status": "ok"})
-
-# NEW FORM UPLOAD ROUTE WITH PRINTS
-@app.route("/api/upload_form", methods=["POST"])
-def upload_form():
-    print("\n=====================================", flush=True)
-    print("[SERVER] Received a POST request to /api/upload_form!", flush=True)
-    
-    if 'file' not in request.files:
-        print("[SERVER ERROR] No 'file' key in request.files", flush=True)
-        return "<script>parent.uploadSuccess('ERROR: No file key');</script>"
-        
+@app.route("/api/upload", methods=["POST"])
+def upload_file():
+    if 'file' not in request.files: return jsonify({"error": "No file"}), 400
     file = request.files['file']
-    if file.filename == '':
-        print("[SERVER ERROR] File name is empty.", flush=True)
-        return "<script>parent.uploadSuccess('ERROR: Empty filename');</script>"
-        
-    try:
-        ext = Path(file.filename).suffix.lower()
-        filename = f"{uuid.uuid4().hex[:8]}{ext}"
-        filepath = ASSETS_DIR / filename
-        
-        print(f"[SERVER] Attempting to save file as: {filename}", flush=True)
-        file.save(filepath)
-        print(f"[SERVER] Successfully saved to: {filepath}", flush=True)
-        
-        ftype = "audio"
-        if ext in ['.png','.jpg','.jpeg','.gif','.webp']: ftype = "image"
-        elif ext in ['.mp4','.webm','.mov']: ftype = "video"
-            
-        data = {"filename": filename, "url": f"/assets/{filename}", "type": ftype}
-        print("[SERVER] Sending success back to browser.", flush=True)
-        return f"<script>parent.uploadSuccess({json.dumps(data)});</script>"
-        
-    except Exception as e:
-        print(f"[SERVER CRASH] Error saving file: {str(e)}", flush=True)
-        traceback.print_exc()
-        return f"<script>parent.uploadSuccess('ERROR SAVING: {str(e)}');</script>"
+    ext = Path(file.filename).suffix
+    filename = f"{uuid.uuid4().hex[:8]}{ext}"
+    filepath = ASSETS_DIR / filename
+    file.save(filepath)
+    return jsonify({"filename": filename, "url": f"/assets/{filename}", "type": file.content_type})
 
 @app.route("/api/tts", methods=["POST"])
 def api_tts():
