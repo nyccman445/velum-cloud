@@ -2,25 +2,43 @@ name: Velum Cloud Render
 on:
   repository_dispatch:
     types: [render-video]
+
 jobs:
   render:
     runs-on: ubuntu-latest
+    timeout-minutes: 360
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-      - name: Install Dependencies
+          python-version: "3.11"
+
+      - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-dejavu
-          pip install edge-tts pillow requests requests_oauthlib
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install requests requests-oauthlib edge-tts Pillow
+
       - name: Set up Credentials
         env:
           CS_JSON: ${{ secrets.CLIENT_SECRETS_JSON }}
           TOK_JSON: ${{ secrets.TOKEN_JSON }}
         run: |
-          python -c "import os; open('client_secrets.json', 'w').write(os.environ['CS_JSON'])"
-          python -c "import os; open('token.json', 'w').write(os.environ['TOK_JSON'])"
+          python -c "import os; open('client_secrets.json','w').write(os.environ['CS_JSON'])"
+          python -c "import os; open('token.json','w').write(os.environ['TOK_JSON'])"
+
+      - name: Write payload
+        env:
+          PAYLOAD: ${{ toJSON(github.event.client_payload) }}
+        run: |
+          python -c "import os; open('payload.json','w').write(os.environ['PAYLOAD'])"
+
       - name: Run Render
         run: python render.py
