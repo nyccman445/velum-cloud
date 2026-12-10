@@ -9,8 +9,7 @@ from engine import settings, auth, timeline_render
 
 def main():
     payload_path = Path("payload.json")
-    if not payload_path.exists():
-        raise SystemExit("payload.json missing")
+    if not payload_path.exists(): raise SystemExit("payload.json missing")
     payload = json.loads(payload_path.read_text())
 
     name = payload.get("name") or f"cloud_{int(time.time())}"
@@ -19,29 +18,26 @@ def main():
     if not doc and payload.get("project_url"):
         print(f"[velum] Downloading project from {payload['project_url']}")
         r = requests.get(payload["project_url"], timeout=15)
-        if r.status_code != 200:
-            raise RuntimeError(f"Failed to download project: {r.status_code}")
+        if r.status_code != 200: raise RuntimeError(f"Failed to download project: {r.status_code}")
         doc = r.json()
 
-    if not doc:
-        raise SystemExit("No doc in payload and no project_url - nothing to render")
+    if not doc: raise SystemExit("No doc in payload and no project_url")
 
     project = settings.ensure_project(name)
     (project / "project.json").write_text(json.dumps(doc, indent=4))
-
     meta = doc.get("meta", {})
+
     print(f"[velum] rendering {name} at {meta.get('resolution', '1080p')}")
     output = timeline_render.render_timeline(name)
-    if not output:
-        raise SystemExit("Timeline render failed (empty timeline or missing project.json)")
-    output = Path(output)
+    if not output: raise SystemExit("Timeline render failed")
     print(f"[velum] rendered: {output}")
 
     session = auth.get_session(interactive=False)
+    
     result = auth.upload_video(
         session, str(output),
         title=meta.get("title") or name,
-        description=meta.get("description") or meta.get("script") or meta.get("text", "")[:4000],
+        description=meta.get("description") or "Made with Velum Studio.",
         tags=meta.get("tags", []),
         privacy=meta.get("privacy", "private"),
         category_id=meta.get("categoryId", "22"),
