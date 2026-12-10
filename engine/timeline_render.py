@@ -152,26 +152,35 @@ def render_timeline(project_name):
 def _generate_ass(words, out_path, W, H, meta):
     txt_color = _hex_to_ass(meta.get("text_color", "#FFFFFF"))
     highlight_color = _hex_to_ass(meta.get("highlight_color", "#FFD700"))
-    stroke_color = _hex_to_ass(meta.get("stroke_color", "#000000"))
+    
+    box_opacity = int((1 - float(meta.get("box_opacity", 0.5))) * 255)
+    stroke_color = _hex_to_ass(meta.get("stroke_color", "#000000"), alpha=f"{box_opacity:02X}")
+    
     font_size = int(meta.get("font_size", 120))
     font_family = meta.get("font", "DejaVuSans")
     style = meta.get("caption_style", "line")
     
-    # Drag & Drop Position (Percentages 0-100)
+    align_str = meta.get("text_align", "center")
+    align_val = 2
+    if align_str == 'left': align_val = 1
+    elif align_str == 'right': align_val = 3
+    
+    bold_val = -1 if meta.get("bold", False) else 0
+    italic_val = -1 if meta.get("italic", False) else 0
+
     cx = float(meta.get("caption_x", 50))
     cy = float(meta.get("caption_y", 80))
     pos_x = int((cx / 100.0) * W)
     pos_y = int((cy / 100.0) * H)
-    pos_tag = f"\\an5\\pos({pos_x},{pos_y})"
+    pos_tag = f"\\an{align_val}\\pos({pos_x},{pos_y})"
     
-    # Advanced Styling
     spacing = int(meta.get("letter_spacing", 0))
     angle = float(meta.get("rotation", 0))
     bg_box = meta.get("box_enabled", False)
     shadow = meta.get("shadow_enabled", True)
     
     border_style = 3 if bg_box else 1
-    outline_w = 6 if bg_box else 4 # Thicker outline for box mode
+    outline_w = 12 if bg_box else 4 
     shadow_w = 2 if shadow else 0
     
     header = f"""[Script Info]
@@ -181,7 +190,7 @@ PlayResY: {H}
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{font_family},{font_size},{txt_color},{highlight_color},{stroke_color},&H80000000,-1,0,0,0,100,100,{spacing},{angle},{border_style},{outline_w},{shadow_w},5,10,10,10,1
+Style: Default,{font_family},{font_size},{txt_color},{highlight_color},{stroke_color},&H80000000,{bold_val},{italic_val},0,0,100,100,{spacing},{angle},{border_style},{outline_w},{shadow_w},5,10,10,10,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -197,7 +206,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     if current_chunk: chunks.append(current_chunk)
 
     for chunk in chunks:
-        if style == "word": # Karaoke
+        if style == "word":
             start_s = _fmt_ass_time(chunk[0]["offset"])
             end_s = _fmt_ass_time(chunk[-1]["offset"] + chunk[-1]["duration"])
             text_parts = []
@@ -207,21 +216,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 text_parts.append(f"{{\\k{int(dur * 100)}}}{w['text'].replace('{', '\\{').replace('}', '\\}')}")
             lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{{{pos_tag}}}{' '.join(text_parts)}")
             
-        elif style == "reveal": # Cumulative
+        elif style == "reveal":
             end_s = _fmt_ass_time(chunk[-1]["offset"] + chunk[-1]["duration"])
             for i, w in enumerate(chunk):
                 start_s = _fmt_ass_time(w["offset"])
                 text = " ".join([x["text"] for x in chunk[:i+1]]).replace("{", "\\{").replace("}", "\\}")
                 lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{{{pos_tag}}}{text}")
                 
-        elif style == "pop": # Center Pop
+        elif style == "pop":
             for w in chunk:
                 start_s = _fmt_ass_time(w["offset"])
                 end_s = _fmt_ass_time(w["offset"] + w["duration"])
                 text = w["text"].replace("{", "\\{").replace("}", "\\}")
                 lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{{{pos_tag}}}{text}")
                 
-        else: # Line
+        else:
             start_s = _fmt_ass_time(chunk[0]["offset"])
             end_s = _fmt_ass_time(chunk[-1]["offset"] + chunk[-1]["duration"])
             text = " ".join([w["text"] for w in chunk]).replace("{", "\\{").replace("}", "\\}")
