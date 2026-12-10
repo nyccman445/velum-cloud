@@ -1,10 +1,10 @@
-import json, re
+import json
 from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 from . import settings, tts, audio, compile
 
-# P3-20: Added 480p for proxy
-RESOLUTIONS = {"480p": (854, 480), "720p": (1280, 720), "1080p": (1920, 1080), "4k": (3840, 2160), "shorts": (1080, 1920)}
+# Supports up to 8K
+RESOLUTIONS = {"480p": (854, 480), "720p": (1280, 720), "1080p": (1920, 1080), "4k": (3840, 2160), "8k": (7680, 4320), "shorts": (1080, 1920)}
 
 def _font(size):
     p = settings.cfg().get("default_font")
@@ -19,10 +19,6 @@ def _gradient(width, height, top, bottom):
         draw.line([(0, y), (width, y)], fill=tuple(int(top[i] * (1 - t) + bottom[i] * t) for i in range(3)))
     return img
 
-def make_background(job):
-    width, height = RESOLUTIONS.get(str(job.get("resolution", "1080p")).lower(), (1920, 1080))
-    return _gradient(width, height, tuple(job.get("bg_top", [12, 18, 32])), tuple(job.get("bg_bottom", [32, 48, 72])))
-
 def _wrap(draw, text, font, max_width):
     words, lines, current = text.split(), [], ""
     for word in words:
@@ -36,18 +32,22 @@ def _wrap(draw, text, font, max_width):
 
 def render_frame(text, bg, out_path, job):
     width, height = bg.size
-    # P3-21 FIX: Memory optimization for 4K. 
-    # Don't copy the huge background. Draw on a transparent overlay, then composite.
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     
-    font_size = int(job.get("font_size", 72)); font = _font(font_size)
-    margin = int(job.get("margin", 120)); max_width = width - 2 * margin
+    # SMART SCALING: Font size scales with resolution. Base is 72 at 1080p.
+    base_font_size = int(job.get("font_size", 72))
+    scale_factor = height / 1080.0
+    font_size = int(base_font_size * scale_factor)
+    font = _font(font_size)
+    
+    margin = int(job.get("margin", 120) * scale_factor)
+    max_width = width - 2 * margin
     lines = _wrap(draw, text, font, max_width); line_height = int(font_size * 1.25)
     y = int(height * 0.5 - (line_height * len(lines)) / 2)
     
     for line in lines:
-        draw.text((width // 2, y), line, font=font, fill="white", anchor="ma", stroke_width=2, stroke_fill="black")
+        draw.text((width // 2, y), line, font=font, fill="white", anchor="ma", stroke_width=max(2, int(2*scale_factor)), stroke_fill="black")
         y += line_height
         
     img = Image.alpha_composite(bg.convert("RGBA"), overlay).convert("RGB")
@@ -56,8 +56,17 @@ def render_frame(text, bg, out_path, job):
 def execute_plan(plan, project_dir):
     chunks = plan["chunks"]
     job = plan["meta"]
-    bg = make_background(job)
     
+    # Support Image Backgrounds
+    bg_image_path = job.get("bg_image")
+    if bg_image_path and (settings.ROOT / bg_image_path.lstrip("/")).exists():
+        bg = Image.open(settings.ROOT / bg_image_path.lstrip("/")).convert("RGB")
+        res = RESOLUTIONS.get(str(job.get("resolution", "1080p")).lower(), (1920, 1080))
+        bg = bg.resize(res, Image.LANCZOS)
+    else:
+        res = RESOLUTIONS.get(str(job.get("resolution", "1080p")).lower(), (1920, 1080))
+        bg = _gradient(res[0], res[1], tuple(job.get("bg_top", [12, 18, 32])), tuple(job.get("bg_bottom", [32, 48, 72])))
+
     voice_files, durations, captions = [], [], []
     current_offset = 0.0
     
@@ -86,23 +95,30 @@ def execute_plan(plan, project_dir):
     (project_dir / "concat.txt").write_text("\n".join(concat_lines) + "\n")
     
     mixed_audio = project_dir / "audio" / "mixed.m4a"
-    music = job.get("music") or settings.cfg().get("default_music")
-    if music and not Path(music).is_absolute(): music = str(settings.ROOT / music)
+    music = job.get("music")
+    if music and not Path(music).is_absolute(): music = str(settings.ROOT / music.lstrip("/"))
     audio.mix_audio(voice_all_wav, mixed_audio, music=music, bg_volume=float(job.get("bg_volume", 0.18)), duck=bool(job.get("duck", True)))
     
     output = plan["output_path"]
-    # P3-19: Determinism flags
-    cmd = ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(project_dir / "concat.txt"), "-i", str(mixed_audio), "-r", str(job.get("fps", 30)), "-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", "-map_metadata", "-1", "-fflags", "+bitexact", "-flags:v", "+bitexact", "-flags:a", "+bitexact", str(output)]
+    
+    # ENHANCED BITRATES: If maxrate is specified, use it.
+    maxrate = job.get("maxrate", "50M")
+    bufsize = job.get("bufsize", "100M")
+    crf = str(job.get("crf", 16))
+    
+    cmd = [
+        "ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", str(project_dir / "concat.txt"), "-i", str(mixed_audio), 
+        "-r", str(job.get("fps", 30)), "-c:v", "libx264", "-preset", "ultrafast", "-crf", crf, 
+        "-maxrate", maxrate, "-bufsize", bufsize,
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "320k", "-shortest", "-movflags", "+faststart", 
+        "-map_metadata", "-1", "-fflags", "+bitexact", str(output)
+    ]
     audio.run(cmd); return output
 
 def render_project(name, script=None, job=None, proxy=False):
     project_dir = settings.ensure_project(name)
     plan = compile.build_plan(project_dir)
-    
-    # P3-20: Proxy logic
     if proxy:
-        print("[velum] PROXY MODE: Overriding to 480p @ 15fps")
         plan["meta"]["resolution"] = "480p"
         plan["meta"]["fps"] = 15
-        
     return execute_plan(plan, project_dir)
