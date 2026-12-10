@@ -34,6 +34,8 @@ def render_timeline(project_name):
     voice_file = None
     voice_duration = 0.0
     voice_wav = None
+    words = []
+    is_manual = meta.get("manual_enabled", False)
     
     tts_clip = next((c for c in tracks.get("vocal", []) if c["filename"].startswith("tts_")), None)
     
@@ -78,7 +80,18 @@ def render_timeline(project_name):
             delay_ms = int(clip['start'] * 1000)
             label = f"[a{input_idx}]"
             vol = float(clip.get("volume", 1.0))
-            filter_complex.append(f"[{input_idx}:a]atrim=0:{clip['duration']},asetpts=PTS-STARTPTS,adelay={delay_ms}|{delay_ms},volume={vol}{label}")
+            fade_in = float(clip.get("fade_in", 0))
+            fade_out = float(clip.get("fade_out", 0))
+            dur = clip['duration']
+            
+            # Base filter
+            f = f"[{input_idx}:a]atrim=0:{dur},asetpts=PTS-STARTPTS,adelay={delay_ms}|{delay_ms},volume={vol}"
+            
+            # Add Fades
+            if fade_in > 0: f += f",afade=t=in:st=0:d={fade_in}"
+            if fade_out > 0: f += f",afade=t=out:st={max(0, dur - fade_out)}:d={fade_out}"
+            
+            filter_complex.append(f"{f}{label}")
             bg_audio_labels.append(label)
             input_idx += 1
 
@@ -99,7 +112,15 @@ def render_timeline(project_name):
     for clip in tracks.get("image", []) + tracks.get("video", []):
         max_visual_end = max(max_visual_end, clip['start'] + clip['duration'])
     
-    target_duration = max(max_visual_end, voice_duration, 1.0)
+    manual_dur = 0
+    if is_manual:
+        for line in meta.get("manual_text", "").split('\n'):
+            try:
+                t_part = line.strip().split(' ')[0]
+                manual_dur = max(manual_dur, float(t_part.split('-')[1]))
+            except: pass
+            
+    target_duration = max(max_visual_end, voice_duration, manual_dur, 1.0)
 
     inputs.extend(["-f", "lavfi", "-i", f"color=c={_hex_to_ffmpeg(bg_color)}:s={W}x{H}:d={target_duration}"])
     filter_complex.append(f"[{input_idx}:v]null[bg]")
@@ -125,7 +146,7 @@ def render_timeline(project_name):
         current_v = f"[out{input_idx}]"
         input_idx += 1
         
-    if voice_duration > max_visual_end + 0.5:
+    if max(voice_duration, manual_dur) > max_visual_end + 0.5:
         filter_complex.append(f"{current_v}tpad=stop_mode=clone:stop_duration=10[vout_tpad]")
         current_v = "[vout_tpad]"
 
@@ -178,9 +199,11 @@ def _generate_ass(words, out_path, W, H, meta):
     angle = float(meta.get("rotation", 0))
     bg_box = meta.get("box_enabled", False)
     shadow = meta.get("shadow_enabled", True)
+    stroke_thickness = int(meta.get("stroke_thickness", 4))
+    box_padding = int(meta.get("box_padding", 10))
     
     border_style = 3 if bg_box else 1
-    outline_w = 12 if bg_box else 4 
+    outline_w = stroke_thickness 
     shadow_w = 2 if shadow else 0
     
     header = f"""[Script Info]
@@ -196,6 +219,29 @@ Style: Default,{font_family},{font_size},{txt_color},{highlight_color},{stroke_c
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines = [header]
+    
+    if meta.get("manual_enabled", False):
+        manual_text = meta.get("manual_text", "").strip()
+        for line in manual_text.split('\n'):
+            line = line.strip()
+            if not line or ' ' not in line: continue
+            try:
+                time_part, text = line.split(' ', 1)
+                start_str, end_str = time_part.split('-')
+                
+                def parse_t(t):
+                    if ':' in t:
+                        m, s = t.split(':')
+                        return int(m)*60 + float(s)
+                    return float(t)
+                    
+                start_s = _fmt_ass_time(parse_t(start_str))
+                end_s = _fmt_ass_time(parse_t(end_str))
+                lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{{{pos_tag}}}{text}")
+            except: pass
+        out_path.write_text("\n".join(lines))
+        return
+        
     chunks, current_chunk = [], []
     for i, w in enumerate(words):
         current_chunk.append(w)
