@@ -29,6 +29,9 @@ def render_timeline(project_name):
     voice_model = meta.get("voice", "en-US-AriaNeural")
     font_family = meta.get("font", "DejaVuSans")
     
+    caption_pos = meta.get("caption_pos", "bottom")
+    caption_style = meta.get("caption_style", "line")
+    
     res_map = {"1080p": (1920, 1080), "4k": (3840, 2160), "8k": (7680, 4320)}
     W, H = res_map.get(resolution, (3840, 2160))
     
@@ -50,7 +53,14 @@ def render_timeline(project_name):
         subprocess.run(["ffmpeg", "-y", "-i", str(voice_file), str(voice_wav)], check=True, stderr=subprocess.DEVNULL)
         
         ass_path = p / "audio" / "captions.ass"
-        _write_ass(words, ass_path, W, H, int(meta.get("font_size", 120)), _hex_to_ass(meta.get("text_color", "#FFFFFF")), _hex_to_ass(meta.get("stroke_color", "#000000")), font_family)
+        txt_color = _hex_to_ass(meta.get("text_color", "#FFFFFF"))
+        stroke_color = _hex_to_ass(meta.get("stroke_color", "#000000"))
+        font_size = int(meta.get("font_size", 120))
+        
+        if caption_style == "word":
+            _write_ass_karaoke(words, ass_path, W, H, font_size, txt_color, stroke_color, font_family, caption_pos)
+        else:
+            _write_ass_line(words, ass_path, W, H, font_size, txt_color, stroke_color, font_family, caption_pos)
         
     print("[2/4] Mixing audio & applying Smart Ducking...")
     inputs, filter_complex, input_idx = [], [], 0
@@ -76,7 +86,6 @@ def render_timeline(project_name):
             bg_audio_labels.append(label)
             input_idx += 1
 
-    # Smart Ducking Logic
     if voice_label and bg_audio_labels:
         filter_complex.append(f"{''.join(bg_audio_labels)}amix=inputs={len(bg_audio_labels)}:duration=longest[bgmix]")
         filter_complex.append(f"{voice_label}asplit[voice_out][sc]")
@@ -120,7 +129,6 @@ def render_timeline(project_name):
         current_v = f"[out{input_idx}]"
         input_idx += 1
         
-    # Freeze frame padding if audio is longer
     if voice_duration > max_visual_end + 0.5:
         filter_complex.append(f"{current_v}tpad=stop_mode=clone:stop_duration=10[vout_tpad]")
         current_v = "[vout_tpad]"
@@ -134,7 +142,6 @@ def render_timeline(project_name):
     print("[4/4] Rendering final video...")
     output_path = p / "output" / f"{project_name}.mp4"
     
-    # Enable multi-threading only if not on Termux
     threads_flag = ["-threads", "0"] if os.name != 'posix' or 'com.termux' not in os.environ.get('PREFIX', '') else ["-threads", "2"]
     
     cmd = ["ffmpeg", "-y"] + inputs + ["-filter_complex", ";".join(filter_complex), "-map", "[vout]", "-map", "[aout]"] + threads_flag + [
@@ -146,27 +153,84 @@ def render_timeline(project_name):
     print(f"Render complete! Saved to {output_path}")
     return output_path
 
-def _write_ass(words, out_path, W, H, font_size, txt_color, stroke_color, font_family):
-    # Fallback for font names on Linux CI
-    fontname = font_family if font_family else "DejaVuSans"
-    header = f"""[Script Info]
+def _build_ass_header(W, H, font_size, txt_color, stroke_color, font_family, pos):
+    align = 2
+    margin_v = int(H * 0.1)
+    if pos == 'top': align, margin_v = 8, int(H * 0.1)
+    elif pos == 'middle': align, margin_v = 5, 0
+    
+    return f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {W}
 PlayResY: {H}
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,{fontname},{font_size},{txt_color},&H000000FF,{stroke_color},&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,10,10,{int(H*0.1)},1
+Style: Default,{font_family},{font_size},{txt_color},&H00FFFFFF,{stroke_color},&H80000000,-1,0,0,0,100,100,0,0,1,4,0,{align},10,10,{margin_v},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
-    lines = [header]
-    for w in words:
-        start = _fmt_ass_time(w["offset"])
-        end = _fmt_ass_time(w["offset"] + w["duration"])
-        text = w["text"].replace("{", "\\{").replace("}", "\\}")
-        lines.append(f"Dialogue: 0,{start},{end},Default,,0,0,0,,{text}")
+
+def _write_ass_karaoke(words, out_path, W, H, font_size, txt_color, stroke_color, font_family, pos):
+    lines = [_build_ass_header(W, H, font_size, txt_color, stroke_color, font_family, pos)]
+    chunks = []
+    current_chunk = []
+    
+    # Group words by pause (0.5s) or max 6 words
+    for i, w in enumerate(words):
+        current_chunk.append(w)
+        if i < len(words) - 1:
+            gap = words[i+1]["offset"] - (w["offset"] + w["duration"])
+            if gap > 0.5 or len(current_chunk) >= 6:
+                chunks.append(current_chunk)
+                current_chunk = []
+    if current_chunk: chunks.append(current_chunk)
+
+    for chunk in chunks:
+        start_t = chunk[0]["offset"]
+        end_t = chunk[-1]["offset"] + chunk[-1]["duration"]
+        start_s = _fmt_ass_time(start_t)
+        end_s = _fmt_ass_time(end_t)
+
+        text_parts = []
+        for i, w in enumerate(chunk):
+            dur = w["duration"]
+            if i < len(chunk) - 1:
+                dur += chunk[i+1]["offset"] - (w["offset"] + w["duration"])
+            
+            cs = int(dur * 100)
+            word_text = w["text"].replace("{", "\\{").replace("}", "\\}")
+            text_parts.append(f"{{\\k{cs}}}{word_text}")
+
+        line_text = " ".join(text_parts)
+        lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{line_text}")
+
+    out_path.write_text("\n".join(lines))
+
+def _write_ass_line(words, out_path, W, H, font_size, txt_color, stroke_color, font_family, pos):
+    lines = [_build_ass_header(W, H, font_size, txt_color, stroke_color, font_family, pos)]
+    chunks = []
+    current_chunk = []
+    
+    # Group into lines of 8 words or on long pauses
+    for i, w in enumerate(words):
+        current_chunk.append(w)
+        if i < len(words) - 1:
+            gap = words[i+1]["offset"] - (w["offset"] + w["duration"])
+            if gap > 0.5 or len(current_chunk) >= 8:
+                chunks.append(current_chunk)
+                current_chunk = []
+    if current_chunk: chunks.append(current_chunk)
+
+    for chunk in chunks:
+        start_t = chunk[0]["offset"]
+        end_t = chunk[-1]["offset"] + chunk[-1]["duration"]
+        start_s = _fmt_ass_time(start_t)
+        end_s = _fmt_ass_time(end_t)
+        text = " ".join([w["text"] for w in chunk]).replace("{", "\\{").replace("}", "\\}")
+        lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{text}")
+        
     out_path.write_text("\n".join(lines))
 
 def _fmt_ass_time(seconds):
