@@ -30,6 +30,7 @@ def api_tts():
     text = data.get("text", "").strip()
     voice = data.get("voice", "en-US-AriaNeural")
     rate = data.get("rate", "+0%")
+    pitch = data.get("pitch", "+0Hz")
     
     if not text: return jsonify({"error": "No text provided"}), 400
     
@@ -37,7 +38,7 @@ def api_tts():
         filename = f"tts_{uuid.uuid4().hex[:8]}.mp3"
         filepath = ASSETS_DIR / filename
         
-        words = tts.synthesize(text, filepath, voice=voice, rate=rate)
+        words = tts.synthesize(text, filepath, voice=voice, rate=rate, pitch=pitch)
         
         # Boost volume safely
         temp_path = filepath.with_suffix(".temp.mp3")
