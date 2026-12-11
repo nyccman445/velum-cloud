@@ -76,28 +76,49 @@ def render_timeline(project_name):
     inputs, filter_complex, input_idx = [], [], 0
     bg_audio_labels = []
     
-    if voice_wav and voice_wav.exists():
-        inputs.extend(["-i", str(voice_wav)])
-        filter_complex.append(f"[{input_idx}:a]volume=1.0[voice]")
-        voice_label = "[voice]"
-        input_idx += 1
-    else:
-        voice_label = None
-        
     for track_name in ["audio", "vocal"]:
         for clip in tracks.get(track_name, []):
-            if clip.get("filename", "").startswith("tts_"): continue
             file_path = settings.ROOT / "assets" / clip["filename"]
             if not file_path.exists(): continue
+            
+            raw_dur = audio.probe_duration(file_path)
+            stretch = clip.get('duration', raw_dur) / raw_dur
+            
+            # ATEMPO STRETCH (To fill custom timeline lengths)
+            tempo_filter = ""
+            if 0.99 > stretch or stretch > 1.01:
+                temp_stretch = stretch
+                filters = []
+                while temp_stretch > 2.0:
+                    filters.append("atempo=2.0")
+                    temp_stretch /= 2.0
+                while temp_stretch < 0.5:
+                    filters.append("atempo=0.5")
+                    temp_stretch /= 0.5
+                filters.append(f"atempo={temp_stretch}")
+                tempo_filter = "," + ",".join(filters)
+                
+            # APPLY VOICE FX
+            if track_name == "vocal" and meta.get("voice_fx", "none") != "none":
+                fx_map = {
+                    "studio": "highpass=f=80,lowpass=f=12000,acompressor=threshold=-12dB:ratio=2",
+                    "deep": "asetrate=44100*0.85,aresample=44100,atempo=1.0/0.85",
+                    "whisper": "highpass=f=300,aecho=0.8:0.88:40:0.2"
+                }
+                if meta.get("voice_fx") in fx_map:
+                    fx_file = p / "audio" / f"fx_{clip['filename']}.wav"
+                    subprocess.run(["ffmpeg", "-y", "-i", str(file_path), "-af", fx_map[meta["voice_fx"]], str(fx_file)], check=True, stderr=subprocess.DEVNULL)
+                    file_path = fx_file
+
             inputs.extend(["-i", str(file_path)])
             delay_ms = int(clip['start'] * 1000)
             label = f"[a{input_idx}]"
             vol = float(clip.get("volume", 1.0))
             fade_in = float(clip.get("fade_in", 0))
             fade_out = float(clip.get("fade_out", 0))
-            dur = clip['duration']
+            dur = clip.get('duration', raw_dur)
             
-            f = f"[{input_idx}:a]atrim=0:{dur},asetpts=PTS-STARTPTS,adelay={delay_ms}|{delay_ms},volume={vol}"
+            f = f"[{input_idx}:a]atrim=0:{raw_dur},asetpts=PTS-STARTPTS,adelay={delay_ms}|{delay_ms},volume={vol}{tempo_filter}"
             if fade_in > 0: f += f",afade=t=in:st=0:d={fade_in}"
             if fade_out > 0: f += f",afade=t=out:st={max(0, dur - fade_out)}:d={fade_out}"
             
