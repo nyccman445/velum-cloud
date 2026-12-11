@@ -230,7 +230,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         current_chunk.append(w)
         if i < len(words) - 1:
             gap = words[i+1]["offset"] - (w["offset"] + w["duration"])
-            if gap > 0.5 or len(current_chunk) >= 6:
+            if gap > 0.5 or len(current_chunk) >= 10:
                 chunks.append(current_chunk); current_chunk = []
     if current_chunk: chunks.append(current_chunk)
 
