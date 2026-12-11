@@ -39,6 +39,15 @@ def api_tts():
         
         words = tts.synthesize(text, filepath, voice=voice, rate=rate)
         
+        # Boost volume safely
+        temp_path = filepath.with_suffix(".temp.mp3")
+        res = subprocess.run(["ffmpeg", "-y", "-i", str(filepath), "-af", "volume=2.5", str(temp_path)], capture_output=True)
+        if res.returncode == 0:
+            filepath.unlink()
+            temp_path.rename(filepath)
+        elif temp_path.exists():
+            temp_path.unlink()
+
         p = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", str(filepath)], capture_output=True, text=True)
         dur = float(p.stdout.strip()) if p.stdout else 5.0
         
@@ -65,6 +74,34 @@ def render():
     
     subprocess.Popen(["python", "-m", "engine.timeline_render", name], cwd=str(ROOT))
     return jsonify({"status": "Rendering started locally"})
+
+@app.route("/api/cloud-status")
+def api_cloud_status():
+    return jsonify({"status": cloud.get_status()})
+
+@app.route("/api/cloud-logs")
+def api_cloud_logs():
+    import requests, zipfile, io
+    c = settings.cfg()
+    repo, pat = c.get("github_repo", "").strip(), c.get("github_pat", "").strip()
+    if not repo or not pat: return jsonify({"error": "Missing github_repo/github_pat"})
+    headers = {"Authorization": f"token {pat}", "Accept": "application/vnd.github.v3+json"}
+    try:
+        r = requests.get(f"https://api.github.com/repos/{repo}/actions/runs?per_page=1", headers=headers, timeout=15)
+        runs = r.json().get("workflow_runs", [])
+        if not runs: return jsonify({"logs": "No workflow runs found."})
+        run_id = runs[0]["id"]
+        r = requests.get(f"https://api.github.com/repos/{repo}/actions/runs/{run_id}/logs", headers=headers, timeout=30)
+        if r.status_code != 200: return jsonify({"logs": f"Log fetch failed: HTTP {r.status_code}"})
+        z = zipfile.ZipFile(io.BytesIO(r.content))
+        parts = []
+        for nm in z.namelist():
+            if "Run Render" in nm or "payload" in nm:
+                content = z.read(nm).decode("utf-8", errors="ignore")
+                parts.append(f"--- {nm} ---\n" + "\n".join(content.splitlines()[-30:]))
+        return jsonify({"logs": "\n\n".join(parts) or "No relevant logs."})
+    except Exception as e:
+        return jsonify({"logs": f"Error: {e}"})
 
 if __name__ == "__main__":
     print("Starting Web Editor at http://127.0.0.1:5000")
