@@ -71,10 +71,11 @@ def render_timeline(project_name):
             if not file_path.exists(): continue
             
             raw_dur = audio.probe_duration(file_path)
+            if raw_dur <= 0: continue
             stretch = clip.get('duration', raw_dur) / raw_dur
             
             tempo_filter = ""
-            if 0.99 > stretch or stretch > 1.01:
+            if 0.95 > stretch or stretch > 1.05:
                 temp_stretch = stretch
                 filters = []
                 while temp_stretch > 2.0:
