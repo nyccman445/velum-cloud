@@ -33,41 +33,30 @@ def render_timeline(project_name):
     res_map = {"1080p": (1920, 1080), "4k": (3840, 2160), "8k": (7680, 4320)}
     W, H = res_map.get(resolution, (3840, 2160))
     
-    voice_file = None
     voice_duration = 0.0
-    voice_wav = None
     words = []
     
-    tts_clip = next((c for c in tracks.get("vocal", []) if c["filename"].startswith("tts_")), None)
+    tts_clip = next((c for c in tracks.get("vocal", []) if "words" in c), None)
     
-    if script_text:
+    if tts_clip:
+        voice_duration = tts_clip['start'] + tts_clip['duration']
+        stretch = tts_clip['duration'] / (tts_clip.get('rawDuration') or tts_clip['duration'])
+        words = [{"offset": w["offset"] * stretch, "duration": w["duration"] * stretch, "text": w["text"]} for w in tts_clip["words"]]
+        ass_path = p / "audio" / "captions.ass"
+        _generate_ass(words, ass_path, W, H, meta)
+    elif script_text:
         print("[1/4] Generating TTS voice...")
         voice_file = p / "audio" / "voice.mp3"
-        if tts_clip:
-            voice_file = settings.ROOT / "assets" / tts_clip["filename"]
-        
-        # FIXED: Removed the [1] which was breaking the word timings
-        words = tts.synthesize(script_text, p / "audio" / "voice.mp3", voice=voice_model, rate=meta.get("rate", "+0%"))
-        
-        # Apply Voice FX if selected
-        if voice_fx != "none":
-            fx_map = {
-                "studio": "highpass=f=80,lowpass=f=12000,acompressor=threshold=-12dB:ratio=2",
-                "deep": "asetrate=44100*0.85,aresample=44100,atempo=1.0/0.85",
-                "whisper": "highpass=f=300,aecho=0.8:0.88:40:0.2"
-            }
-            if voice_fx in fx_map:
-                fx_wav = p / "audio" / "voice_fx.wav"
-                subprocess.run(["ffmpeg", "-y", "-i", str(voice_file), "-af", fx_map[voice_fx], str(fx_wav)], check=True, stderr=subprocess.DEVNULL)
-                voice_file = fx_wav
+        words = tts.synthesize(script_text, voice_file, voice=voice_model, rate=meta.get("rate", "+0%"))
         
         try:
             p_probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "json", str(voice_file)], stdout=subprocess.PIPE, text=True)
             voice_duration = float(json.loads(p_probe.stdout)["format"]["duration"])
         except: pass
-
-        voice_wav = p / "audio" / "voice.wav"
-        subprocess.run(["ffmpeg", "-y", "-i", str(voice_file), str(voice_wav)], check=True, stderr=subprocess.DEVNULL)
+        
+        import shutil
+        shutil.copy(voice_file, settings.ROOT / "assets" / "generated_voice.mp3")
+        tracks.setdefault("vocal", []).append({"filename": "generated_voice.mp3", "duration": voice_duration, "start": 0, "volume": 1.0})
         
         ass_path = p / "audio" / "captions.ass"
         _generate_ass(words, ass_path, W, H, meta)
@@ -84,7 +73,6 @@ def render_timeline(project_name):
             raw_dur = audio.probe_duration(file_path)
             stretch = clip.get('duration', raw_dur) / raw_dur
             
-            # ATEMPO STRETCH (To fill custom timeline lengths)
             tempo_filter = ""
             if 0.99 > stretch or stretch > 1.01:
                 temp_stretch = stretch
@@ -98,16 +86,15 @@ def render_timeline(project_name):
                 filters.append(f"atempo={temp_stretch}")
                 tempo_filter = "," + ",".join(filters)
                 
-            # APPLY VOICE FX
-            if track_name == "vocal" and meta.get("voice_fx", "none") != "none":
+            if track_name == "vocal" and voice_fx != "none":
                 fx_map = {
                     "studio": "highpass=f=80,lowpass=f=12000,acompressor=threshold=-12dB:ratio=2",
                     "deep": "asetrate=44100*0.85,aresample=44100,atempo=1.0/0.85",
                     "whisper": "highpass=f=300,aecho=0.8:0.88:40:0.2"
                 }
-                if meta.get("voice_fx") in fx_map:
+                if voice_fx in fx_map:
                     fx_file = p / "audio" / f"fx_{clip['filename']}.wav"
-                    subprocess.run(["ffmpeg", "-y", "-i", str(file_path), "-af", fx_map[meta["voice_fx"]], str(fx_file)], check=True, stderr=subprocess.DEVNULL)
+                    subprocess.run(["ffmpeg", "-y", "-i", str(file_path), "-af", fx_map[voice_fx], str(fx_file)], check=True, stderr=subprocess.DEVNULL)
                     file_path = fx_file
 
             inputs.extend(["-i", str(file_path)])
@@ -126,14 +113,7 @@ def render_timeline(project_name):
             bg_audio_labels.append(label)
             input_idx += 1
 
-    if voice_label and bg_audio_labels:
-        filter_complex.append(f"{''.join(bg_audio_labels)}amix=inputs={len(bg_audio_labels)}:duration=longest[bgmix]")
-        filter_complex.append(f"{voice_label}asplit[voice_out][sc]")
-        filter_complex.append(f"[bgmix][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[ducked]")
-        filter_complex.append(f"[voice_out][ducked]amix=inputs=2:duration=first:normalize=0,loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
-    elif voice_label:
-        filter_complex.append(f"{voice_label}loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
-    elif bg_audio_labels:
+    if bg_audio_labels:
         filter_complex.append(f"{''.join(bg_audio_labels)}amix=inputs={len(bg_audio_labels)}:duration=longest,loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
     else:
         filter_complex.append("anullsrc=r=44100:cl=stereo[aout]")
@@ -164,7 +144,6 @@ def render_timeline(project_name):
             inputs.extend(["-loop", "1", "-t", str(duration), "-i", str(file_path)])
             filter_complex.append(f"[{input_idx}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1{blur_filter}[v{input_idx}]")
         else:
-            # Loop video if it's shorter than the clip duration
             inputs.extend(["-stream_loop", "-1", "-i", str(file_path)])
             filter_complex.append(f"[{input_idx}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,trim=0:{duration},setpts=PTS-STARTPTS[v{input_idx}]")
             
@@ -266,7 +245,6 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{{{pos_tag}}}{' '.join(text_parts)}")
             
         elif style == "reveal":
-            # FIXED: Prevents overlapping text flickering
             for i, w in enumerate(chunk):
                 start_s = _fmt_ass_time(w["offset"])
                 next_offset = chunk[i+1]["offset"] if i < len(chunk)-1 else chunk[-1]["offset"] + chunk[-1]["duration"]
