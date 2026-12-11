@@ -31,6 +31,7 @@ def api_tts():
     voice = data.get("voice", "en-US-AriaNeural")
     rate = data.get("rate", "+0%")
     pitch = data.get("pitch", "+0Hz")
+    pitch = data.get("pitch", "+0Hz")
     
     if not text: return jsonify({"error": "No text provided"}), 400
     
