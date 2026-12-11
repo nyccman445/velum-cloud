@@ -1,7 +1,7 @@
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import json, subprocess
+import json, subprocess, textwrap
 from pathlib import Path
 from engine import settings, audio, tts
 
@@ -21,14 +21,14 @@ def render_timeline(project_name):
     meta = doc.get("meta", {})
     tracks = doc.get("tracks", {})
     
-    bg_color = meta.get("bg_color", "#101010")
+    bg_color = meta.get("bg_color", "#000000")
     script_text = meta.get("text", "")
     resolution = meta.get("resolution", "4k")
     fps = int(meta.get("fps", 30))
     crf = str(meta.get("crf", 18))
     voice_model = meta.get("voice", "en-US-AriaNeural")
     voice_fx = meta.get("voice_fx", "none")
-    bg_blur = int(meta.get("bg_blur", 0))
+    bg_blur = int(meta.get("bg_blur", 20))
     
     res_map = {"1080p": (1920, 1080), "4k": (3840, 2160), "8k": (7680, 4320)}
     W, H = res_map.get(resolution, (3840, 2160))
@@ -119,13 +119,14 @@ def render_timeline(project_name):
     else:
         filter_complex.append("anullsrc=r=44100:cl=stereo[aout]")
         
-    print("[3/4] Compiling video layers...")
+    print("[3/4] Compiling video layers (with Blur support)...")
     max_visual_end = 0
     for clip in tracks.get("image", []) + tracks.get("video", []):
         max_visual_end = max(max_visual_end, clip['start'] + clip['duration'])
     
     target_duration = max(max_visual_end, voice_duration, 1.0)
 
+    # Base Background Color
     inputs.extend(["-f", "lavfi", "-i", f"color=c={_hex_to_ffmpeg(bg_color)}:s={W}x{H}:d={target_duration}"])
     filter_complex.append(f"[{input_idx}:v]null[bg]")
     current_v = "[bg]"
@@ -139,15 +140,37 @@ def render_timeline(project_name):
         if not file_path.exists(): continue
         duration = clip["duration"]
         
-        blur_filter = f",boxblur={bg_blur}:1" if bg_blur > 0 and clip["type"] == "image" else ""
-        
         if clip["type"] == "image":
             inputs.extend(["-loop", "1", "-t", str(duration), "-i", str(file_path)])
-            filter_complex.append(f"[{input_idx}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1{blur_filter}[v{input_idx}]")
+            in_stream = f"[{input_idx}:v]"
         else:
             inputs.extend(["-stream_loop", "-1", "-i", str(file_path)])
-            filter_complex.append(f"[{input_idx}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color=black@0,setsar=1,trim=0:{duration},setpts=PTS-STARTPTS[v{input_idx}]")
-            
+            in_stream = f"[{input_idx}:v]"
+
+        # If blur is enabled, generate a blurred fill, then overlay the centered video
+        if bg_blur > 0:
+            # 1. Blurred background (scale up, crop to fill, blur)
+            filter_complex.append(f"{in_stream}scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},boxblur={bg_blur}:5[bgblur{input_idx}]")
+            # 2. Sharp foreground (scale down to fit, pad to center)
+            filter_complex.append(f"{in_stream}scale={W}:{H}:force_original_aspect_ratio=decrease[fg{input_idx}]")
+            # 3. Overlay
+            if clip["type"] == "video":
+                 filter_complex.append(f"[bgblur{input_idx}][fg{input_idx}]overlay=(W-w)/2:(H-h)/2:shortest=1[comp{input_idx}]")
+            else:
+                 filter_complex.append(f"[bgblur{input_idx}][fg{input_idx}]overlay=(W-w)/2:(H-h)/2[comp{input_idx}]")
+        else:
+            # Just fit without blur
+            if clip["type"] == "video":
+                filter_complex.append(f"{in_stream}scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color={_hex_to_ffmpeg(bg_color)}[comp{input_idx}]")
+            else:
+                filter_complex.append(f"{in_stream}scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:color={_hex_to_ffmpeg(bg_color)}[comp{input_idx}]")
+
+        # Trim and setpts to ensure perfect timing
+        if clip["type"] == "video":
+             filter_complex.append(f"[comp{input_idx}]trim=0:{duration},setpts=PTS-STARTPTS[v{input_idx}]")
+        else:
+             filter_complex.append(f"[comp{input_idx}]setpts=PTS-STARTPTS[v{input_idx}]")
+
         filter_complex.append(f"{current_v}[v{input_idx}]overlay=enable='between(t,{clip['start']},{clip['start']+duration})'[out{input_idx}]")
         current_v = f"[out{input_idx}]"
         input_idx += 1
@@ -263,8 +286,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         else:
             start_s = _fmt_ass_time(chunk[0]["offset"])
             end_s = _fmt_ass_time(chunk[-1]["offset"] + chunk[-1]["duration"])
-            text = " ".join([w["text"] for w in chunk]).replace("{", "\\{").replace("}", "\\}")
-            lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{{{pos_tag}}}{text}")
+            raw_text = " ".join([w["text"] for w in chunk]).replace("{", "\\{").replace("}", "\\}")
+            wrapped_text = "\\N".join(textwrap.wrap(raw_text, width=40))
+            lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{{{pos_tag}}}{wrapped_text}")
             
     out_path.write_text("\n".join(lines))
 
