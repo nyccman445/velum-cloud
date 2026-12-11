@@ -74,7 +74,6 @@ def render_timeline(project_name):
             label = f"[a{input_idx}]"
             vol = float(clip.get("volume", 1.0))
             
-            # Apply deep settings (volume, fade)
             f = f"[{input_idx}:a]atrim=0:{raw_dur},asetpts=PTS-STARTPTS,adelay={delay_ms}|{delay_ms},volume={vol}"
             if clip.get("fade_in", 0) > 0: f += f",afade=t=in:st=0:d={clip['fade_in']}"
             if clip.get("fade_out", 0) > 0: f += f",afade=t=out:st={max(0, clip.get('duration', raw_dur) - clip['fade_out'])}:d={clip['fade_out']}"
@@ -83,13 +82,8 @@ def render_timeline(project_name):
             bg_audio_labels.append(label)
             input_idx += 1
 
-    # Ducking logic
-    voice_label = next((l for l in bg_audio_labels if "vocal" in tracks), None) # Simplification
     if bg_audio_labels:
-        if len(bg_audio_labels) > 1 and ducking:
-             filter_complex.append(f"{''.join(bg_audio_labels)}amix=inputs={len(bg_audio_labels)}:duration=longest,loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
-        else:
-             filter_complex.append(f"{''.join(bg_audio_labels)}amix=inputs={len(bg_audio_labels)}:duration=longest,loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
+        filter_complex.append(f"{''.join(bg_audio_labels)}amix=inputs={len(bg_audio_labels)}:duration=longest,loudnorm=I=-14:TP=-1.5:LRA=11[aout]")
     else:
         filter_complex.append("anullsrc=r=44100:cl=stereo[aout]")
         
@@ -110,8 +104,7 @@ def render_timeline(project_name):
         file_path = settings.ROOT / "assets" / clip["filename"]
         if not file_path.exists(): continue
         
-        # Apply brightness / contrast
-        eq_filter = f",eq=brightness={brightness}:contrast={contrast}"
+        eq_filter = f",eq=brightness={brightness}:contrast={contrast}" if (brightness != 0 or contrast != 1) else ""
         
         if clip["type"] == "image": inputs.extend(["-loop", "1", "-t", str(clip["duration"]), "-i", str(file_path)])
         else: inputs.extend(["-stream_loop", "-1", "-i", str(file_path)])
